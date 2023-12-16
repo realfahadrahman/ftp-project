@@ -4,95 +4,114 @@
 # This is the client side of the ftp software using TCP
 
 import socket
-import sys
 import os
 
-def debug_mode(message, is_debug):
-    """
-    Prints debug messages if debug mode is on.
-    """
-    if is_debug:
-        print(message)
+client_directory = "clientside"
 
-def send_request(sock, server_address, request, is_tcp, is_debug):
-    """
-    Sends a request to the server and handles the response.
-    """
-    if is_tcp:
-        sock.send(request.encode())
-    else:
-        sock.sendto(request.encode(), server_address)
+def send_tcp_request(server_ip, server_port, request):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.connect((server_ip, server_port))
+        s.sendall((request + "\n").encode())
 
-    debug_mode(f"Request sent: {request}", is_debug)
-    return handle_response(sock, is_tcp, is_debug)
+        # get & summary request
+        if request.startswith('get') or request.startswith('summary'):
+            file_name = request.split()[1]
+            full_path = os.path.join(client_directory, file_name)
+            with open(full_path, 'wb') as file:
+                while True:
+                    print(f"Receiving {file_name}...")
+                    data = s.recv(1024)
+                    if not data:
+                        break
+                    file.write(data)
+                    file.flush()
+            print(f"File '{file_name}' has been received.")
 
-def handle_response(sock, is_tcp, is_debug):
-    """
-    Receives the response from the server and processes it.
-    """
-    if is_tcp:
-        response = sock.recv(1024).decode()
-    else:
-        response, _ = sock.recvfrom(1024)
+        # put request
+        elif request.startswith('put'):
+            file_name = request.split()[1]
+            full_path = os.path.join(client_directory, file_name)
+            if os.path.exists(full_path) and os.path.isfile(full_path):
+                print(f"File '{file_name}' found, size: {os.path.getsize(full_path)} bytes")
+                with open(full_path, 'rb') as file:
+                    print(f"Uploading '{file_name}'...")
+                    while True:
+                        data = file.read(1024)
+                        if not data:
+                            break
+                        s.send(data)
+                s.shutdown(socket.SHUT_WR)
+            else:
+                print(f'File not found')
+            print(f"File '{file_name}' has beebeen sent.")
 
-    debug_mode(f"Response received: {response}", is_debug)
-    return response
+        # change name request
+        elif request.startswith('change'):
+            s.sendall(request.encode())
+            response = s.recv(1024)
+            print("Server Response:", response.decode())
+
+        else:
+            response = s.recv(1024)
+            print("Server Response:", response.decode())
+
+
+def send_udp_request(server_ip, server_port, request):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(request.encode(), (server_ip, server_port))
+
+        # get & summary request
+        if request.startswith('get') or request.startswith('summary'):
+            file_name = request.split()[1]
+            with open(file_name, 'wb') as file:
+                while True:
+                    data, _ = s.recvfrom(1024)
+                    if data == b'EOF':
+                        break
+                    file.write(data)
+            print(f"File '{file_name}' has been received.")
+
+        # put request
+        elif request.startswith('put'):
+            file_name = request.split()[1]
+            full_path = os.path.join(client_directory, file_name)
+
+            if os.path.exists(full_path) and os.path.isfile(full_path):
+                s.sendto(request.encode(), (server_ip, server_port))
+                print(f"File '{file_name}' found, size: {os.path.getsize(full_path)} bytes")
+                with open(full_path, 'rb') as file:
+                    while True:
+                        data = file.read(1024)
+                        if not data:
+                            break
+                        s.sendto(data, (server_ip, server_port))
+                s.sendto(b'EOF', (server_ip, server_port))
+            else:
+                print(f'File not found')
+
+        else:
+            response, _ = s.recvfrom(1024)
+            print("Response:", response.decode())
+
 
 def main():
-    if len(sys.argv) != 4:
-        print("Usage: python client.py <SERVER_IP> <PORT> <DEBUG_MODE>")
-        sys.exit(1)
-
-    server_ip = sys.argv[1]
-    port = int(sys.argv[2])
-    debug_flag = int(sys.argv[3])
-    is_debug = debug_flag == 1
-
-    protocol_choice = input("Press 1 for TCP, Press 2 for UDP: ")
-    is_tcp = protocol_choice == '1'
-    server_address = (server_ip, port)
-
-    # Create a socket
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM if is_tcp else socket.SOCK_DGRAM)
-
-    # Connect to server for TCP
-    if is_tcp:
-        sock.connect(server_address)
-
-    debug_mode("Session has been established.", is_debug)
-    print("Commands are: bye, change, get, help, put, summary")
+    server_ip = '0.0.0.0'
+    server_port = 2020
 
     while True:
-        command = input("myftp>").strip()
+        protocol_input = input("Enter 1 for TCP or 2 for UDP: ")
+        if protocol_input not in ['1', '2']:
+            print("Invalid input. Please enter 1 for TCP or 2 for UDP.")
+            continue
 
-        if command == "bye":
-            send_request(sock, server_address, command, is_tcp, is_debug)
+        command = input("Enter a command: ")
+        if command.lower() == 'bye':
             break
-        elif command.startswith(("put", "get", "change", "summary")):
-            _, filename = command.split(maxsplit=1)
-            if command.startswith("put"):
-                if not os.path.exists(filename):
-                    print("File not found.")
-                    continue
 
-                with open(filename, 'rb') as file:
-                    file_data = file.read()
-                    command += f" {len(file_data)} {file_data.decode('iso-8859-1')}"
-
-            response = send_request(sock, server_address, command, is_tcp, is_debug)
-            print(response)
-
-            if command.startswith("get") and response.startswith("OK"):
-                _, file_size = response.split()
-                file_data = sock.recv(int(file_size))
-                with open(filename, 'wb') as file:
-                    file.write(file_data)
-                print(f"{filename} has been downloaded successfully.")
-        else:
-            response = send_request(sock, server_address, command, is_tcp, is_debug)
-            print(response)
-
-    sock.close()
+        if protocol_input == '1':
+            send_tcp_request(server_ip, server_port, command)
+        elif protocol_input == '2':
+            send_udp_request(server_ip, server_port, command)
 
 if __name__ == "__main__":
     main()

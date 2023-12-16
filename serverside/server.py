@@ -6,131 +6,223 @@
 import socket
 import threading
 import os
-import sys
+import tempfile
 
-# Server configuration
-SERVER_HOST = '0.0.0.0'
-BUFFER_SIZE = 1024
-SERVER_DIRECTORY = "server_files"
+server_directory = "serverside"
 
-def debug_mode(message, is_debug):
-    """
-    Prints debug messages if debug mode is on.
-    """
-    if is_debug:
-        print(message)
-
-def handle_request(client_socket, is_debug, protocol):
-    """
-    Handles incoming requests and performs the corresponding actions.
-    """
-    request = client_socket.recv(BUFFER_SIZE).decode().strip()
-    debug_mode(f"Received request: {request}", is_debug)
-
-    request_parts = request.split()
-    command = request_parts[0]
-
-    if command == 'put':
-        handle_put(client_socket, request_parts[1], is_debug)
-
-    elif command == 'get':
-        handle_get(client_socket, request_parts[1], is_debug)
-
-    elif command == 'change':
-        handle_change(client_socket, request_parts[1], request_parts[2], is_debug)
-
-    elif command == 'help':
-        client_socket.send('Supported commands: put, get, change, help, bye'.encode())
-        print("help sent")
-
-    elif command == 'bye':
-        client_socket.send('Goodbye!'.encode())
-        client_socket.close()
-        return False
-
-    else:
-        client_socket.send('Invalid command'.encode())
-
-    return True
-
-def handle_put(client_socket, filename, is_debug):
-    file_path = os.path.join(SERVER_DIRECTORY, filename)
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-
-    with open(file_path, 'wb') as file:
+def handle_tcp_request(client_socket):
+    try:
         while True:
-            data = client_socket.recv(BUFFER_SIZE)
-            if not data:
-                break
-            file.write(data)
+            data = client_socket.recv(1024).decode()
+            commands = data.split('\n')
+            for command in commands:
+                command = command.strip()
+                if not command:
+                    continue
+      
+                args = command.split()
+                cmd = args[0].lower()
+        
+                # get command
+                if cmd == 'get':
+                    print(f"Request received: {command}")
+                    file_name = os.path.join(server_directory, args[1])
+                    if os.path.exists(file_name) and os.path.isfile(file_name):
+                        print(f"File '{args[1]}' found, size: {os.path.getsize(file_name)} bytes")
+                        with open(file_name, 'rb') as f:
+                            print(f"Sending '{args[1]}'...")
+                            while True:
+                                data = f.read(1024)
+                                if not data:
+                                    break
+                                client_socket.send(data)
+                        client_socket.shutdown(socket.SHUT_WR)
+                    else:
+                        client_socket.send(b'File not found')
+                    print(f"File '{args[1]}' has been sent.")
 
-    client_socket.send('File uploaded successfully'.encode())
-    debug_mode(f"File {filename} saved", is_debug)
+                # put command
+                elif cmd == 'put':
+                    file_name = args[1]
+                    full_path = os.path.join(server_directory, file_name)
+                    print(f"Request received: put {file_name}")
+                    with open(full_path, 'wb') as f:
+                        while True:
+                            print(f"Receiving {file_name}...")
+                            data = client_socket.recv(1024)
+                            if not data:
+                                break
+                            f.write(data)
+                    print(f"File '{file_name}' has been received.")
 
-def handle_get(client_socket, filename, is_debug):
-    file_path = os.path.join(SERVER_DIRECTORY, filename)
+                # change file name command
+                elif cmd == 'change' and len(args) == 3:
+                    old_file_name = os.path.join(server_directory, args[1])
+                    new_file_name = os.path.join(server_directory, args[2])
+                    print(f"Request received: change {args[1]} {args[2]}")
 
-    if os.path.exists(file_path):
-        client_socket.send(f'OK {os.path.getsize(file_path)}'.encode())
-        with open(file_path, 'rb') as file:
-            while (data := file.read(BUFFER_SIZE)):
-                client_socket.send(data)
+                    if os.path.exists(old_file_name):
+                        os.rename(old_file_name, new_file_name)
+                        response = f"File renamed from {args[1]} to {args[2]}"
+                    else:
+                        response = "File not found"
+                    client_socket.send(response.encode())
+
+                # help command
+                elif cmd == 'help':
+                    print(f"Request received: help")
+                    print(f"Help on the way...")
+                    help_msg = "Available commands: get, put, change, summary, help, bye"
+                    client_socket.send(help_msg.encode())
+
+                # summary command
+                elif cmd == 'summary':
+                    file_name = os.path.join(server_directory, args[1])
+                    print(f"Request received: summary {args[1]}")
+                    summary = calculate_summary(file_name)
+                    if summary:
+                        max_val, min_val, avg_val = summary
+                        summary_msg = f"Max: {max_val}, Min: {min_val}, Average: {avg_val:.2f}"
+                        client_socket.send(summary_msg.encode())
+                    else:
+                        client_socket.send(b"Error occurred")
+
+                # bye command
+                elif cmd == 'bye':
+                    print(f"Request received: bye")
+                    break
+                else:
+                    client_socket.send(b"Unknown command")
+
+    except Exception as e:
+        print(f"Error occurred: {e}")
+    finally:
+        client_socket.close()
+
+def handle_udp_request(request, client_address, server_socket):
+    args = request.split()
+    cmd = args[0].lower()
+
+    # get command
+    if cmd == 'get':
+        file_name = args[1]
+        if os.path.exists(file_name) and os.path.isfile(file_name):
+            with open(file_name, 'rb') as f:
+                data = f.read(1024)
+                while data:
+                    server_socket.sendto(data, client_address)
+                    data = f.read(1024)
+            server_socket.sendto(b'EOF', client_address)
+        else:
+            server_socket.sendto(b'File not found', client_address)
+
+    # put command
+    elif cmd == 'put':
+        file_name = args[1]
+        full_path = os.path.join(server_directory, file_name)
+        with open(full_path, 'wb') as f:
+            while True:
+                data, _ = server_socket.recvfrom(1024)
+                if data == b'EOF':
+                    break
+                f.write(data)
+
+    # change file name command
+    elif cmd == 'change':
+        old_file = args[1]
+        new_file = args[2]
+        if os.path.exists(old_file):
+            os.rename(old_file, new_file)
+            server_socket.sendto(f"File renamed to {new_file}".encode(), client_address)
+        else:
+            server_socket.sendto(b"File not found", client_address)
+    
+    # help command
+    elif cmd == 'help':
+        help_msg = "Available commands: get, put, change, summary, help, bye"
+        server_socket.sendto(help_msg.encode(), client_address)
+
+    # summary command
+    elif cmd == 'summary':
+        file_name = args[1]
+        summary = calculate_summary(file_name)
+        if summary:
+            summary_file_path = create_summary_file(summary, file_name)
+            with open(summary_file_path, 'rb') as file:
+                data = file.read(1024)
+                while data:
+                    server_socket.sendto(data, client_address)
+                    data = file.read(1024)
+            server_socket.sendto(b'EOF', client_address)
+            os.remove(summary_file_path)
+        else:
+            server_socket.sendto(b"Error occurred", client_address)
+
+    # bye command
+    elif cmd == 'bye':
+        bye_msg = "Goodbye!"
+        server_socket.sendto(bye_msg.encode(), client_address)
+
     else:
-        client_socket.send('ERROR'.encode())
+        client_socket.send(b"Unknown command")
 
-    debug_mode(f"File {filename} sent", is_debug)
+def calculate_summary(file_name):
+    try:
+        with open(file_name, 'r') as file:
+            print(f"Reading {file_name} file")
+            numbers = [float(line.strip()) for line in file if line.strip().isdigit()]
+        if not numbers:
+            return None
+        return max(numbers), min(numbers), sum(numbers) / len(numbers)
+    except Exception as e:
+        print(f"Error calculating summary: {e}")
+    return None
 
-def handle_change(client_socket, old_filename, new_filename, is_debug):
-    old_file_path = os.path.join(SERVER_DIRECTORY, old_filename)
-    new_file_path = os.path.join(SERVER_DIRECTORY, new_filename)
+def create_summary_file(summary, file_name):
+    max_val, min_val, avg_val = summary
+    summary_content = f"Max: {max_val}\nMin: {min_val}\nAverage: {avg_val:.2f}\n"
+    temp_dir = tempfile.gettempdir()
+    summary_file_path = os.path.join(temp_dir, f"summary_{file_name}")
+    with open(summary_file_path, 'w') as summary_file:
+        summary_file.write(summary_content)
+    return summary_file_path
 
-    if os.path.exists(old_file_path):
-        os.rename(old_file_path, new_file_path)
-        client_socket.send('File name changed'.encode())
-        debug_mode(f"File renamed from {old_filename} to {new_filename}", is_debug)
-    else:
-        client_socket.send('ERROR'.encode())
 
-def run_tcp_server(port, is_debug):
+def run_tcp_server(server_ip, server_port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
-        server_socket.bind((SERVER_HOST, port))
-        server_socket.listen()
-        debug_mode("TCP Server listening", is_debug)
+        server_socket.bind((server_ip, server_port))
+        server_socket.listen(5)
+        print(f"TCP Server listening")
 
         while True:
             client_socket, client_address = server_socket.accept()
-            debug_mode(f"Accepted TCP connection from {client_address}", is_debug)
-            threading.Thread(target=handle_tcp_connection, args=(client_socket, is_debug)).start()
+            print(f"Accepted TCP connection from {client_address}")
+            threading.Thread(target=handle_tcp_request, args=(client_socket,)).start()
 
-def handle_tcp_connection(client_socket, is_debug):
-    while handle_request(client_socket, is_debug, "TCP"):
-        pass
 
-def run_udp_server(port, is_debug):
+def run_udp_server(server_ip, server_port):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server_socket:
-        server_socket.bind((SERVER_HOST, port))
-        debug_mode("UDP Server listening", is_debug)
+        server_socket.bind((server_ip, server_port))
+        print(f"UDP Server listening")
 
         while True:
-            data, client_address = server_socket.recvfrom(BUFFER_SIZE)
-            threading.Thread(target=handle_udp_request, args=(server_socket, data, client_address, is_debug)).start()
+            request, client_address = server_socket.recvfrom(1024)
+            handle_udp_request(request.decode('utf-8'), client_address, server_socket)
 
-def handle_udp_request(server_socket, data, client_address, is_debug):
-    request = data.decode().strip()
-    debug_mode(f"Received UDP request: {request}", is_debug)
-    # Handle UDP request (Similar to TCP, but with UDP-specific logic)
 
-if __name__ == '__main__':
-    if len(sys.argv) < 3:
-        print("Usage: python server.py <PORT> <DEBUG_MODE>")
-        sys.exit(1)
-
-    port = int(sys.argv[1])
-    debug_flag = int(sys.argv[2])
-    is_debug = debug_flag == 1
-
-    os.makedirs(SERVER_DIRECTORY, exist_ok=True)
+def main():
+    server_ip = '0.0.0.0'
+    server_port = 2020
 
     # Running TCP and UDP servers on different threads
-    threading.Thread(target=run_tcp_server, args=(port, is_debug)).start()
-    threading.Thread(target=run_udp_server, args=(port, is_debug)).start()
+    tcp_thread = threading.Thread(target=run_tcp_server, args=(server_ip, server_port))
+    udp_thread = threading.Thread(target=run_udp_server, args=(server_ip, server_port))
+
+    tcp_thread.start()
+    udp_thread.start()
+
+    tcp_thread.join()
+    udp_thread.join()        
+
+if __name__ == "__main__":
+    main()
