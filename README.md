@@ -13,15 +13,17 @@ Running the Server
 - Open a terminal window.
 - Navigate to the server program directory.
 - Run the server using Python: python3 server.py <PORT> <DEBUG_MODE>
-  where <PORT>: The port number the server listens on.
+
+where \<PORT>: The port number the server listens on.
         <DEBUG_MODE>: 1 for debug mode, 0 for normal mode.
 
 Running the Client
 - Open a new terminal window (separate from the server).
 - Navigate to the client program directory.
 - Run the client using Python: python client.py <SERVER_IP> <PORT> <COMMAND> <DEBUG_MODE>
-  where <SERVER_IP>: IP address of the server.
-        <PORT>: Port number of the server.
+
+where <SERVER_IP>: IP address of the server.
+        \<PORT>: Port number of the server.
         <COMMAND>: The command to execute (e.g., put filename.txt, get filename.txt, summary filename.txt).
         <DEBUG_MODE>: 1 for debug mode, 0 for normal mode.
 
