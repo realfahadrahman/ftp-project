@@ -1,102 +1,125 @@
 # Fahad Abdul Rahman #40157997
 # Farah Salhany #40074803
 # We are the sole authors of this file
-# This is the client side of the ftp software using TCP
+# This is the client side of the File Transfer Service
 
 import socket
+import sys
 import os
 
-client_directory = "clientside"
+CLIENT_DIRECTORY = "clientside"
 
-def send_tcp_request(server_ip, server_port, request):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.connect((server_ip, server_port))
-        s.sendall((request + "\n").encode())
+# Client TCP commands handling
+def send_tcp_request(client_socket, server_ip, port, command, is_debug):
+    client_socket.connect((server_ip, port))
+    client_socket.sendall((command + "\n").encode())
+    debug_mode(f"Request sent: {command}", is_debug)
 
-        # get & summary request
-        if request.startswith('get') or request.startswith('summary'):
-            file_name = request.split()[1]
-            full_path = os.path.join(client_directory, file_name)
-            with open(full_path, 'wb') as file:
+    # get & summary request
+    if command.startswith('get') or command.startswith('summary'):
+        file_name = command.split()[1]
+        full_path = os.path.join(CLIENT_DIRECTORY, file_name)
+        with open(full_path, 'wb') as file:
+            while True:
+                debug_mode(f"Receiving {file_name}...", is_debug)
+                data = client_socket.recv(1024)
+                if not data:
+                    break
+                file.write(data)
+                file.flush()
+        debug_mode(f"File '{file_name}' has been received.", is_debug)
+
+    # put request
+    elif command.startswith('put'):
+        file_name = command.split()[1]
+        full_path = os.path.join(CLIENT_DIRECTORY, file_name)
+        if os.path.exists(full_path) and os.path.isfile(full_path):
+            print(f"File '{file_name}' found, size: {os.path.getsize(full_path)} bytes")
+            with open(full_path, 'rb') as file:
+                debug_mode(f"Uploading '{file_name}'...", is_debug)
+                total_sent = 0
                 while True:
-                    print(f"Receiving {file_name}...")
-                    data = s.recv(1024)
+                    data = file.read(1024)
                     if not data:
                         break
-                    file.write(data)
-                    file.flush()
-            print(f"File '{file_name}' has been received.")
-
-        # put request
-        elif request.startswith('put'):
-            file_name = request.split()[1]
-            full_path = os.path.join(client_directory, file_name)
-            if os.path.exists(full_path) and os.path.isfile(full_path):
-                print(f"File '{file_name}' found, size: {os.path.getsize(full_path)} bytes")
-                with open(full_path, 'rb') as file:
-                    print(f"Uploading '{file_name}'...")
-                    while True:
-                        data = file.read(1024)
-                        if not data:
-                            break
-                        s.send(data)
-                s.shutdown(socket.SHUT_WR)
-            else:
-                print(f'File not found')
-            print(f"File '{file_name}' has beebeen sent.")
-
-        # change name request
-        elif request.startswith('change'):
-            s.sendall(request.encode())
-            response = s.recv(1024)
-            print("Server Response:", response.decode())
-
+                    client_socket.send(data)
+                    total_sent += len(data)
+                    debug_mode(f"Sent {len(data)} bytes, total sent: {total_sent} bytes", is_debug)
+            client_socket.shutdown(socket.SHUT_WR)
+            debug_mode(f"File '{file_name}' has been sent. Total bytes sent: {total_sent}", is_debug)
         else:
-            response = s.recv(1024)
-            print("Server Response:", response.decode())
+            debug_mode(f"File not found.", is_debug)
+        
+    # change name request
+    elif command.startswith('change'):
+        client_socket.sendall(command.encode())
+        response = client_socket.recv(1024)
+        debug_mode(f"Server Response: {response}", is_debug)
 
+    else:
+        response = client_socket.recv(1024)
+        debug_mode(f"Server Response: {response}", is_debug)
 
-def send_udp_request(server_ip, server_port, request):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.sendto(request.encode(), (server_ip, server_port))
+# Client UDP commands handling
+def send_udp_request(client_socket, server_ip, port, command, is_debug):
+    client_socket.sendto(command.encode(), (server_ip, port))
+    debug_mode(f"Request sent: {command}", is_debug)
 
-        # get & summary request
-        if request.startswith('get') or request.startswith('summary'):
-            file_name = request.split()[1]
-            with open(file_name, 'wb') as file:
+    # get & summary request
+    if command.startswith('get') or command.startswith('summary'):
+        file_name = command.split()[1]
+        full_path = os.path.join(CLIENT_DIRECTORY, file_name)
+        with open(full_path, 'wb') as file:
+            while True:
+                debug_mode(f"Receiving {file_name}...", is_debug)
+                data, _ = client_socket.recvfrom(1024)
+                if data == b'EOF':
+                    break
+                debug_mode(f"Received chunk of size: {len(data)} bytes", is_debug)
+                file.write(data)
+        debug_mode(f"File '{file_name}' has been received.", is_debug)
+
+    # put request
+    elif command.startswith('put'):
+        file_name = command.split()[1]
+        full_path = os.path.join(CLIENT_DIRECTORY, file_name)
+        client_socket.sendto(command.encode(), (server_ip, port))
+        if os.path.exists(full_path) and os.path.isfile(full_path):
+            debug_mode(f"File '{file_name}' found, size: {os.path.getsize(full_path)} bytes", is_debug)
+            with open(full_path, 'rb') as file:
                 while True:
-                    data, _ = s.recvfrom(1024)
-                    if data == b'EOF':
+                    data = file.read(1024)
+                    if not data:
                         break
-                    file.write(data)
-            print(f"File '{file_name}' has been received.")
-
-        # put request
-        elif request.startswith('put'):
-            file_name = request.split()[1]
-            full_path = os.path.join(client_directory, file_name)
-
-            if os.path.exists(full_path) and os.path.isfile(full_path):
-                s.sendto(request.encode(), (server_ip, server_port))
-                print(f"File '{file_name}' found, size: {os.path.getsize(full_path)} bytes")
-                with open(full_path, 'rb') as file:
-                    while True:
-                        data = file.read(1024)
-                        if not data:
-                            break
-                        s.sendto(data, (server_ip, server_port))
-                s.sendto(b'EOF', (server_ip, server_port))
-            else:
-                print(f'File not found')
-
+                    client_socket.sendto(data, (server_ip, port))
+            client_socket.sendto(b'EOF', (server_ip, port))
+            debug_mode(f"File '{file_name}' has been sent.", is_debug)
         else:
-            response, _ = s.recvfrom(1024)
-            print("Response:", response.decode())
+            debug_mode(f"File not found.", is_debug)
 
+    # change name request
+    elif command.startswith('change'):
+        response, _ = client_socket.recvfrom(1024)
+        debug_mode(f"Server Response: {response.decode()}", is_debug)
+        
+    else:
+        response, _ = client_socket.recvfrom(1024)
+        debug_mode(f"Server Response: {response}", is_debug)
+
+# Prints debug messages if debug mode is on.
+def debug_mode(message, is_debug):
+    if is_debug:
+        print(message)
 
 def main():
-    server_ip = '0.0.0.0'
-    server_port = 2020
+    if len(sys.argv) != 4:
+        print("Usage: python client.py <SERVER_IP> <PORT> <DEBUG_MODE>")
+        sys.exit(1)
+
+    server_ip = sys.argv[1]
+    port = int(sys.argv[2])
+    debug_flag = int(sys.argv[3])
+    is_debug = debug_flag == 1
 
     while True:
         protocol_input = input("Enter 1 for TCP or 2 for UDP: ")
@@ -104,14 +127,19 @@ def main():
             print("Invalid input. Please enter 1 for TCP or 2 for UDP.")
             continue
 
-        command = input("Enter a command: ")
+        command = input("Enter a command: ").strip()
         if command.lower() == 'bye':
             break
 
+        # Handling TCP requests
         if protocol_input == '1':
-            send_tcp_request(server_ip, server_port, command)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_socket:
+                send_tcp_request(client_socket, server_ip, port, command, is_debug)
+
+        # Handling UDP requests
         elif protocol_input == '2':
-            send_udp_request(server_ip, server_port, command)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client_socket:
+                send_udp_request(client_socket, server_ip, port, command, is_debug)
 
 if __name__ == "__main__":
     main()
